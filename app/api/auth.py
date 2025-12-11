@@ -1,36 +1,38 @@
-from passlib.context import CryptContext
-from jose import JWTError, jwt
-from datetime import datetime, timedelta
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
-from app.db.database import SessionLocal
-from app.db.models import User  # Assuming you have a User model defined
 
-# Password hashing configuration
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+from app.db.database import get_db
+from app.db.models import User
+from app.db.schemas import UserCreate
+from app.core.auth import hash_password, verify_password
+from app.core.security import create_access_token
 
-# JWT configuration
-SECRET_KEY = "your-secret-key"  # Replace with a secure key
-ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 30
+router = APIRouter(tags=["auth"])
 
-# Hash a password
-def hash_password(password: str) -> str:
-    return pwd_context.hash(password)
+@router.post("/register")
+def register(user: UserCreate, db: Session = Depends(get_db)):
+    if db.query(User).filter(User.username == user.username).first():
+        raise HTTPException(400, "Username already exists")
+    if db.query(User).filter(User.email == user.email).first():
+        raise HTTPException(400, "Email already exists")
 
-# Verify a password
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return pwd_context.verify(plain_password, hashed_password)
+    hashed_pw = hash_password(user.password)
+    new_user = User(username=user.username, password=hashed_pw, email=user.email)
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+    return {"username": new_user.username, "email": new_user.email}
 
-# Create a JWT token
-def create_access_token(data: dict) -> str:
-    to_encode = data.copy()
-    expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    to_encode.update({"exp": expire})
-    return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+@router.post("/login")
+def login(form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.username == form.username).first()
+    if not user or not verify_password(form.password, user.password):
+        raise HTTPException(401, "Invalid credentials")
 
-# Authenticate user
-def authenticate_user(db: Session, username: str, password: str):
-    user = db.query(User).filter(User.username == username).first()
-    if not user or not verify_password(password, user.password):
-        return None
-    return user
+    token = create_access_token({"sub": user.username})
+
+    return {
+        "access_token": token,
+        "token_type": "bearer"
+    }
